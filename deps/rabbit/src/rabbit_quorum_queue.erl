@@ -876,6 +876,21 @@ delete(Q, _IfUnused, _IfEmpty, ActingUser) when ?amqqueue_is_quorum(Q) ->
     QNodes = get_nodes(Q),
     %% TODO Quorum queue needs to support consumer tracking for IfUnused
     Timeout = ?DELETE_TIMEOUT,
+    % Just delete everything related to this queue from the DB
+    % case delete_queue_data(Q, ActingUser) of
+    %     ok ->
+    %         ok;
+    %     {error, timeout} ->
+    %         logger:error(
+    %           "Could not delete quorum ~ts on node '~ts' because the metadata "
+    %           "store operation timed out",
+    %           [rabbit_misc:rs(QName), node()])
+    % end,
+    % Or Mark the queue as deleting to prevent new publishers
+    rabbit_db_queue:update(amqqueue:get_name(Q),
+                        fun(Q0) ->
+                                Q1 = amqqueue:set_state(Q0, deleting)
+                        end),
     {ok, ReadyMsgs, _} = stat(Q),
     Servers = [{Name, Node} || Node <- QNodes],
     case ra:delete_cluster(Servers, Timeout) of
@@ -1132,6 +1147,8 @@ deliver(QSs, Msg0, Options) ->
                   {reject_publish, S} ->
                       {[{Q, S} | Qs],
                        [{rejected, QName, [Correlation]} | Actions]};
+                  {eol, S} ->
+                    {[{Q, S} | Qs], [{settled, QName, [Correlation]} | Actions]};
                   {ok, S, As} ->
                       {[{Q, S} | Qs], As ++ Actions}
               end

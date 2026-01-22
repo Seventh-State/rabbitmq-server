@@ -109,6 +109,14 @@ init(Servers, SoftLimit) ->
                       soft_limit = SoftLimit,
                       timeout = Timeout * 1000}}.
 
+get_db_queue_state(QName) ->
+    case rabbit_db_queue:get(QName) of
+        {ok, Q} ->
+            amqqueue:get_state(Q);
+        {error, not_found} ->
+            not_found
+    end.
+
 %% @doc Enqueues a message.
 %% @param QueueName Name of the queue.
 %% @param Correlation an arbitrary erlang term used to correlate this
@@ -144,11 +152,35 @@ enqueue(QName, Correlation, Msg,
             %% if we are not able to process the register command
             %% it is safe to reject the message as we never attempted
             %% to send it
-            {reject_publish, State0};
+            case get_db_queue_state(QName) of
+                deleting ->
+                    ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer on deleted queue (deleting)",
+                                [?MODULE, rabbit_misc:rs(QName)]),
+                    {eol, State0};
+                not_found ->
+                    ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer on deleted queue (not_found)",
+                                        [?MODULE, rabbit_misc:rs(QName)]),
+                    {eol, State0};
+                _Other ->
+                    ?LOG_DEBUG("~ts: QQ ~ts no more servers to try when registering enqueuer",
+                                        [?MODULE, rabbit_misc:rs(QName)]),
+                    {reject_publish, State0}
+            end;
         {error, {shutdown, delete}} ->
-            ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer during delete shutdown",
+            case get_db_queue_state(QName) of
+                deleting ->
+                    ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer during delete shutdown",
                              [?MODULE, rabbit_misc:rs(QName)]),
-            {reject_publish, State0};
+                    {eol, State0};
+                not_found ->
+                    ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer during delete shutdown",
+                             [?MODULE, rabbit_misc:rs(QName)]),
+                    {eol, State0};
+                _ ->
+                    ?LOG_DEBUG("~ts: QQ ~ts tried to register enqueuer during delete shutdown",
+                             [?MODULE, rabbit_misc:rs(QName)]),
+                    {reject_publish, State0}
+            end;
         {timeout, _} ->
             {reject_publish, State0};
         Err ->
