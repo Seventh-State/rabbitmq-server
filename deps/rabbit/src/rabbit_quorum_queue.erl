@@ -152,7 +152,7 @@ handle_event({From, Evt}, QState) ->
     rabbit_fifo_client:handle_ra_event(From, Evt, QState).
 
 -spec declare(amqqueue:amqqueue(), node()) ->
-    {new | existing, amqqueue:amqqueue()} | 
+    {new | existing, amqqueue:amqqueue()} |
     {protocol_error, Type :: atom(), Reason :: string(), Args :: term()}.
 declare(Q, _Node) when ?amqqueue_is_quorum(Q) ->
     case rabbit_queue_type_util:run_checks(
@@ -636,6 +636,7 @@ delete(Q, _IfUnused, _IfEmpty, ActingUser) when ?amqqueue_is_quorum(Q) ->
     QNodes = get_nodes(Q),
     %% TODO Quorum queue needs to support consumer tracking for IfUnused
     Timeout = ?DELETE_TIMEOUT,
+    delete_bindings(QName, ActingUser),
     {ok, ReadyMsgs, _} = stat(Q),
     Servers = [{Name, Node} || Node <- QNodes],
     case ra:delete_cluster(Servers, Timeout) of
@@ -674,6 +675,19 @@ delete(Q, _IfUnused, _IfEmpty, ActingUser) when ?amqqueue_is_quorum(Q) ->
                     {ok, ReadyMsgs}
             end
     end.
+
+delete_bindings(QName, _ActingUser) ->
+    rabbit_log:info("Deleting bindings for quorum queue ~s",
+                     [rabbit_misc:rs(QName)]),
+    rabbit_misc:execute_mnesia_tx_with_tail(
+      fun () ->
+          Deletions = rabbit_binding:remove_for_destination(QName, false),
+          T = rabbit_binding:process_deletions(Deletions, ?INTERNAL_USER),
+          fun()->
+            T()
+            end
+        end),
+    ok.
 
 force_delete_queue(Servers) ->
     [begin
